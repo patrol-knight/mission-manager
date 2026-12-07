@@ -1,163 +1,73 @@
 # Mission Manager
 
-Mission Manager is the operator console for the `husky` patrol robot. It shows a live map built from the site's Lanelet2 road network. The map shows where the robot and the IoT towers are, what each tower camera can see, and the anomalies those towers detect. Operators draw patrol missions on the map. Each waypoint snaps onto a lane, and the route between waypoints follows the lanelet graph. A mission can repeat a fixed number of times or loop forever. Operators can start, pause, resume and cancel it from the UI, while the backend sends the robot one goal at a time. When a tower reports an anomaly, the operator can pull the robot off its route to investigate it. The operator watches the camera feeds, records a verdict and sends it back to the anomaly detector, and the robot then returns to its mission. The backend is FastAPI and the frontend is React with MapLibre. Robots, towers and the anomaly detector communicate over Zenoh. Everything runs under Docker Compose.
+Mission Manager is the operator console for the `husky` patrol robot. It shows a live map built from the site's Lanelet2 road network, with the robot, the IoT towers and the anomalies those towers detect. Operators draw patrol missions on the map. Each waypoint snaps onto a lane, and the route between waypoints follows the lanelet graph. A mission can repeat a fixed number of times or loop forever, and the operator starts, pauses, resumes and cancels it from the panel on the right while the backend sends the robot one goal at a time. When a tower reports an anomaly, the operator can pull the robot off its route to investigate. The operator watches the robot's and the tower's camera feeds, records a verdict that goes back to the anomaly detector, and the robot returns to its mission. The backend is FastAPI and the frontend is React with MapLibre. Robots, towers and the anomaly detector communicate over Zenoh, and everything runs under Docker Compose.
 
-## Quick start
-
-```bash
-docker compose up --build
-```
-
-Then open <http://localhost:5050>. Use `--build` again whenever the source code changes. Compose starts four services. The **frontend** is nginx serving the built UI on port 5050. The **backend** serves the REST and WebSocket API on port 8000. **zenohd** is the Zenoh router that robots, towers and the anomaly detector connect to, on port 7447. **ntp** serves this machine's clock to the devices on UDP 123, so their clocks agree with Mission Manager's.
-
-## Configuration
-
-Copy `.env.example` to `.env` and edit it for each deployment. Every setting is optional.
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `PUBLIC_HOST` | `localhost` | IP or hostname other machines use to reach this one. Set it when the UI is opened from another laptop: `http://<PUBLIC_HOST>:5050` |
-| `ZENOH_ENABLED` | `false` | Receive robots, towers and anomalies through the stack's zenohd. With it off, you can still author missions |
-| `MAP` | `nsh` | Site map, a folder under `backend/storage/maps/` |
-| `HOST_UID` / `HOST_GID` | `1000` | Owner of devtools recordings in `data/` |
-
-Data lives in `backend/storage/` on the host, so it survives container rebuilds:
-
-- `maps/<site>/`: one folder per site (currently `ks` and `nsh`), each holding `lanelet2_map.osm` and `map_projector_info.yaml`. The folder name is the map's name.
-- `missions/`: saved missions (YAML). Each one records the map it was made on, and only missions for the loaded map are shown. Missions for other maps stay on disk and come back when you switch to their map.
-- `app_state.yaml`: the active mission and its progress
-- `heatmap/<site>/`: the mission editor's anomaly heatmap. `config.yaml`, `baseline.yaml` and `baseline.jsonl` (dummy history) are tracked; `real.jsonl` (anomalies closed on this machine) is not. See [backend/core/heatmap/README.md](backend/core/heatmap/README.md)
-
-To change the map, set `MAP` in `.env` and recreate the backend. The map is only read at startup.
-
-```bash
-docker compose up -d --force-recreate backend
-```
-
-If the current mission belongs to a different map, it is cleared on the switch. If the map fails to load, the backend still starts, but with no map and with every mission shown, so check the startup log.
-
-## Devtools
-
-`http://<host>:5050/dev` › **Network** shows the links between the devices and Mission Manager. **Devices**: backend traffic, then one row per device (ping RTT and loss, data bandwidth, gaps, command round trip, reconnects; click for per-stream detail) and a log of disconnects and gaps. **Video stream**: one camera's WebRTC stats. **Record** saves everything to `data/runs/<YYYYMMDD_HHMMSS>/record.jsonl` until stopped. Copy runs to your computer and analyze them there:
-
-```bash
-tools/fetch.sh user@lab-machine                    # REMOTE_DIR defaults to patrol/mission-manager
-pip install --group backend/pyproject.toml:analyzer
-python -m tools.analyzer data/runs/<run>           # results/summary.csv and figures
-```
-
-**Localize** sets the robot's pose by hand, for when GNSS can't: press **Initialize**, press where the robot is, and drag toward where it faces. The robot's marker shows the result; an error under the cards means zenoh_bridge refused it or didn't reply. Use it with the robot stopped. **Pick pose** works the same way and shows the map-frame x, y and yaw (radians), e.g. for an IoT tower's zenoh_bridge config; **Copy** gives the `x`/`y`/`yaw` lines. A click without a drag gives just x, y. Indoors, start Autoware with `localization_gnss_enabled:=false`.
-
-Design and metrics: [backend/core/devtools/README.md](backend/core/devtools/README.md).
+<p align="center">
+  <img src="assets/images/system-overview.png" alt="Mission Manager: a running patrol mission, the robot, an IoT tower and an anomaly on the map, with the mission and anomaly cards on the right" width="90%">
+</p>
 
 ## Architecture
 
-The browser sends commands over REST and receives all live state over a single WebSocket. Only the backend talks to Zenoh: the gateway turns device and anomaly messages into registry updates, and mission drive and investigation send robot goals back out through it. The map server computes every route and waypoint snap from the Lanelet2 map. Missions, maps and the heatmap are files in `backend/storage/`; every closed anomaly is appended to the heatmap's `real.jsonl`.
+The browser sends commands over REST and receives all live state, plus camera signaling, over a single WebSocket. Camera video itself travels over WebRTC between the device and the browser and never passes through the backend. Only the backend talks to Zenoh: the gateway turns device and anomaly messages into registry updates, and mission drive and investigation send robot goals back out through it. The map server computes every route and waypoint snap from the Lanelet2 map. Missions, maps and the heatmap are files in `backend/storage/`, and every closed anomaly is appended to the heatmap's `real.jsonl`. A background monitor marks devices offline, stops autonomy when the robot is lost, and expires stale anomalies.
 
-```mermaid
-flowchart TB
-    subgraph Browser["Browser · React + MapLibre"]
-        UI["Panels<br/>mission editor"]
-        Map["Map layers<br/>lanelet · routes · markers"]
-        Video["Camera view<br/>WebRTC"]
-    end
+<p align="center">
+  <img src="assets/images/system-architecture.png" alt="System architecture: browser, FastAPI backend, zenohd, and the robot, IoT towers and anomaly detection" width="90%">
+</p>
 
-    subgraph Backend["Backend · FastAPI"]
-        REST["REST routers"]
-        WS["WebSocket"]
-        MapS["Map server<br/>Lanelet2"]
-        MS["Missions<br/>service · drive"]
-        Inv["Investigation"]
-        Cam["Camera streams"]
-        Reg["Device & anomaly<br/>registries"]
-        GW["Zenoh gateway"]
-    end
+On site, everything shares one LAN, `192.168.0.0/24`. Router A is the primary router and DHCP server. Router B runs in access point mode over an Ethernet backhaul and serves the Husky and IoT Tower 02 over Wi-Fi. The Mission Manager machine runs the backend, the frontend and zenohd. It also serves its clock to the devices over NTP (UDP 123), so timestamps from the Husky (Orin NX) and the two towers (Orin Nano and Spark) agree with Mission Manager's even without internet. The route map on the right shows the Husky's ping round trip along its patrol at the demo site: it stays under 100 ms almost everywhere, with a few isolated spikes. The full measurements are in [tools/README.md](tools/README.md#network-measurements).
 
-    Files[("storage/<br/>maps · missions · heatmap")]
-    Z["zenohd"]
-    Robot["Robot"]
-    Tower["IoT towers"]
-    AD["Anomaly detection"]
+<p align="center">
+  <img src="assets/images/network.png" alt="Network topology: two TP-Link AX21 routers, the 192.168.0.0/24 LAN, Mission Manager, two IoT towers and the Husky" width="52%">
+  &nbsp;
+  <img src="assets/images/netperf-coverage.png" alt="Husky ping RTT along the patrol route" width="44%">
+</p>
 
-    UI -- commands --> REST
-    Map ~~~ WS
-    WS -- live state --> Map
-    Video <-- signaling --> WS
-    REST --> MapS & MS & Inv & Cam
-    WS <--> Reg
-    MS & Inv -- goals --> GW
-    Cam -- "start · stop · SDP" --> GW
-    Reg <-- states --> GW
-    MapS -.- Files
-    MS -.- Files
-    Reg -.-> Files
-    GW <--> Z
-    Z <-- "devices/{id}/state · events<br/>devices/{id}/commands<br/>devices/{id}/cameras/*" --> Robot
-    Z <-- "devices/{id}/state<br/>devices/{id}/cameras/*" --> Tower
-    Z <-- "anomalies/{id}/state<br/>anomalies/{id}/feedback" --> AD
+## Mission Planning
 
-    classDef ext fill:#f6f6f6,stroke:#999,color:#333
-    classDef store fill:#fff,stroke:#999,color:#333
-    class Robot,Tower,AD,Z ext
-    class Files,DB store
-    style Browser fill:#fafafa,stroke:#bbb
-    style Backend fill:#fafafa,stroke:#bbb
+The operator opens the editor from the mission card, names the mission and clicks the map to add waypoints. Each click snaps onto the nearest lane, and a click off the drivable area is rejected. The route between waypoints follows the lanelet graph and is checked automatically as the mission changes, so the panel shows its length per loop before anything is saved. Each waypoint can have its own dwell time, and the whole mission runs a set number of loops or loops forever.
+
+<p align="center">
+  <img src="assets/images/mission-create-editor.png" alt="Mission editor: three waypoints on the upper loop, the route preview and the network heatmap under the lanes" width="90%">
+</p>
+
+Under the lanes, the editor draws a heatmap of past anomalies, so patrols can cover the places where incidents happen. Each event $i$ is weighted by its verdict $v(r_i)$, its type $\tau(T_i)$, the detector's confidence $c_i$ (only while nobody has verified it, $r_i \in C$) and its age $a_i$ in days, with a half-life of $h = 7$ days:
+
+```math
+w_i = v(r_i)\,\tau(T_i)\,c_i^{\,[r_i \in C]}\,2^{-a_i / h}
 ```
 
-The browser sends commands over REST and gets live state and camera signaling over one WebSocket. Camera video itself travels over WebRTC between the device and the browser and does not pass through the backend. A background monitor marks devices offline, stops autonomy when the robot is lost, and expires stale anomalies.
+The heat at a point $s$ is the weighted sum of one Gaussian per event, and it is drawn on a fixed linear scale, so the same color means the same heat on every day:
 
-## State machines
-
-The mission and the investigation are two separate state machines. While an investigation is active, the investigation controls the robot: mission drive sends no goals, and mission commands return 409.
-
-### Mission
-
-```mermaid
-stateDiagram-v2
-    classDef idle fill:#f1f1f1,stroke:#9a9a9a,color:#333
-    classDef ready fill:#e6f4ea,stroke:#3c9a5f,color:#1e4d2b
-    classDef run fill:#fff1e3,stroke:#ff8a1f,color:#7a3d00
-    classDef lost fill:#fdecee,stroke:#c51e3a,color:#6b0f1f
-
-    state "Not ready" as NotReady
-    [*] --> NotReady
-    NotReady --> Ready : robot connected
-    Ready --> NotReady : robot disconnected
-    Ready --> Running : Start
-    Running --> Paused : Pause
-    Paused --> Running : Resume
-    Running --> Ready : Cancel<br/>or done
-    Paused --> Ready : Cancel
-    Running --> NotReady : robot lost
-    Paused --> NotReady : robot lost
-
-    class NotReady lost
-    class Ready ready
-    class Running run
-    class Paused idle
+```math
+H(s) = \sum_i w_i \exp\left(-\frac{\lVert s - s_i \rVert^2}{2\sigma^2}\right), \qquad
+I(s) = \min\left(1,\ \frac{H(s)}{H_\text{full}}\right), \qquad \sigma = 4\ \text{m},\ H_\text{full} = 4
 ```
+<p align="center">
+  <img src="assets/images/heatmap-nsh-fvd.png" alt="Anomaly heatmap on the nsh map: the baseline on the left, baseline plus real anomalies on the right" width="80%">
+</p>
 
-### Investigation
+A fresh true positive adds exactly 1 to $H$ at its own location, so verifying an anomaly as true makes that spot visibly redder the next time the editor opens. The baseline is a simulated month of history, and real events are added as anomalies close. The model, the baseline simulation and the /dev tools to tune them are described in [backend/core/heatmap/README.md](backend/core/heatmap/README.md).
 
-```mermaid
-stateDiagram-v2
-    classDef inv fill:#fff8d9,stroke:#e0b400,color:#5c4a00
+## State Machines
 
-    state "En route" as EnRoute
-    state "On site" as OnSite
-    [*] --> EnRoute : Investigate
-    EnRoute --> OnSite : arrived
-    OnSite --> EnRoute : Investigate another
-    EnRoute --> [*] : Cancel<br/>robot lost
-    OnSite --> [*] : Finish<br/>robot lost
+The mission (left) and the investigation (right) are two separate state machines. While an investigation is active, it controls the robot: mission drive sends no goals, and mission commands return 409. There is no home position, so Cancel stops the robot where it is. Starting or rejoining a mission uses the closest waypoint by lanelet route distance, while waypoint 1 still marks where each loop starts and ends. The verdict is committed when the robot leaves the anomaly: TRUE and FALSE close the anomaly and send feedback, UNCLEAR keeps it on the map, and Cancel or a lost robot records nothing. A robot that stays offline for 10 s drops both the investigation and the mission to idle, and nothing resumes on its own when it comes back.
 
-    class EnRoute, OnSite inv
-```
+<p align="center">
+  <img src="assets/images/sm-mission.png" alt="Mission state machine: Not ready, Ready, Running, Paused" width="47%">
+  &nbsp;
+  <img src="assets/images/sm-investigate.png" alt="Investigation state machine: En route, On site" width="42%">
+</p>
 
-### Rules worth knowing
+## Investigation
 
-- **No home position.** Cancel stops the robot where it is.
-- **Start and rejoin use the closest waypoint**, measured by lanelet route distance. Waypoint 1 is still where each loop starts and ends.
-- **The verdict is committed when the robot leaves the anomaly.** TRUE/FALSE closes the anomaly and sends feedback. UNCLEAR keeps it on the map. Cancel or a lost robot records nothing.
-- **A lost robot stops everything.** After 10 s offline, the investigation and the mission both drop to idle. When the robot comes back, nothing resumes on its own.
-- **Infinite missions** loop until the operator cancels them.
+When a tower reports an anomaly, it appears on the map next to the tower that saw it, with a countdown ring for the time it stays alive without a refresh. Clicking it opens the anomaly card, and clicking the tower in the list flies the map to it. **Investigate** suspends the mission and sends the robot to the closest place on the lanes where it can see the anomaly. The map zooms out to show the whole route, drawn in yellow, and the robot's pill counts down the distance left.
+
+<p align="center">
+  <img src="assets/images/demo-zoom-investigate.gif" alt="The operator selects an anomaly, zooms to the tower and starts an investigation; the map zooms out to show the robot's route to the anomaly" width="90%">
+</p>
+
+On arrival, the verification window opens. The operator can switch between the robot's cameras and the source tower's camera, all streamed over WebRTC, and picks TRUE, FALSE or UNCLEAR. The verdict is saved as a draft until the operator submits it. Then it goes back to the anomaly detector, and the robot resumes its mission. This frame is from the FVD Encore demo, looking through the iot-02 source camera with the Husky on site at the left.
+
+<p align="center">
+  <img src="assets/images/verify-window.png" alt="Verification window at the FVD demo: the iot-02 source camera, the anomaly details and the TRUE / FALSE / UNCLEAR verdict buttons" width="90%">
+</p>
