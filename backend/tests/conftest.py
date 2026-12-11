@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from app import create_app
 from bootstrap import Services
 from config import Settings
-from models.map import LatLon, MapPoint
+from models.map import XY, LatLon, MapPoint
 
 # Two KS-map missions, kept here so the tests never depend on (or touch)
 # the missions saved in storage/.
@@ -96,6 +96,10 @@ def fake_map(services: Services, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(m, "get_route", _straight_route)
     monkeypatch.setattr(m, "leg_at", _straight_leg_at)
     monkeypatch.setattr(m, "lane_yaw", lambda x, y: LANE_YAW)
+    # Lat/lon are y/x, so Explore can pick any point.
+    monkeypatch.setattr(m, "latlon_to_xy", lambda lat, lon, target_frame_id="map": XY(x=lon, y=lat))
+    # No viewpoints: the goal falls back to the nearest lanelet point.
+    monkeypatch.setattr(m, "viewpoints", lambda x, y, within_m, robot_xy=None: [])
 
 
 def current_mission(services: Services) -> dict:
@@ -155,12 +159,14 @@ class Sim:
             }
         )
 
-    def anomaly(self, anomaly_id: str, x: float, y: float, degrade_sec: float = 30) -> None:
+    def anomaly(
+        self, anomaly_id: str, x: float, y: float, degrade_sec: float = 30, types: tuple[str, ...] = ("lying_down",)
+    ) -> None:
         now = time.time()
         self.services.zenoh_gateway.ingest_anomaly_payload(
             {
                 "anomaly_id": anomaly_id,
-                "types": ["lying_down"],
+                "types": list(types),
                 "x": x,
                 "y": y,
                 "confidence": 0.9,
@@ -208,6 +214,13 @@ class Sim:
 
     def finish_investigation(self):
         return self.client.post("/api/investigation/finish")
+
+    def explore(self, x: float, y: float):
+        """Explore map (x, y): the fake map reads lat/lon as y/x."""
+        return self.client.post("/api/investigation/explore", json={"lat": y, "lon": x})
+
+    def preview_explore(self, x: float, y: float):
+        return self.client.post("/api/investigation/explore/preview", json={"lat": y, "lon": x})
 
     def goal(self) -> tuple[float, float]:
         fields = next(f for c, f in reversed(self.commands) if c == "navigate_to_goal")

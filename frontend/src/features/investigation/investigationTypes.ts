@@ -12,11 +12,20 @@ export interface InvestigationTarget {
   lon: number | null;
 }
 
+/** "anomaly": ends with a verdict. "camera": sent to a tower whose camera is
+ * unhealthy (a camera_unhealthy anomaly), ends when dismissed. "explore": sent
+ * by the operator to look at a point, ends when dismissed. */
+export type InvestigationKind = "anomaly" | "camera" | "explore";
+
 export interface Investigation {
-  anomalyId: string;
+  kind: InvestigationKind;
+  /** null exactly for "explore". */
+  anomalyId: string | null;
   robotDeviceId: string;
   phase: InvestigationPhase;
-  /** The anomaly's position snapped to the lanelet network, frozen at start. */
+  /** What the robot is sent to look at: the anomaly, or the explored point. */
+  lookAt: InvestigationTarget;
+  /** Where it stops to look, frozen at start. */
   target: InvestigationTarget;
   route: GeoJSON.Feature<GeoJSON.LineString>;
   /** null until the operator picks one on site; committed when the robot leaves. */
@@ -30,12 +39,20 @@ export type RawInvestigation = Omit<components["schemas"]["InvestigationState"],
   route: GeoJSON.Feature<GeoJSON.LineString>;
 };
 
+type RawPoint = components["schemas"]["MapPoint"];
+
+function targetFromRaw(raw: RawPoint): InvestigationTarget {
+  return { x: raw.x, y: raw.y, frameId: raw.frame_id, lat: raw.lat ?? null, lon: raw.lon ?? null };
+}
+
 export function investigationFromRaw(raw: RawInvestigation): Investigation {
   return {
-    anomalyId: raw.anomaly_id,
+    kind: raw.kind ?? "anomaly",
+    anomalyId: raw.anomaly_id ?? null,
+    lookAt: targetFromRaw(raw.look_at),
     robotDeviceId: raw.robot_device_id,
     phase: raw.phase,
-    target: { x: raw.target.x, y: raw.target.y, frameId: raw.target.frame_id, lat: raw.target.lat, lon: raw.target.lon },
+    target: targetFromRaw(raw.target),
     route: raw.route,
     draftVerdict: raw.draft_verdict,
     startedAt: raw.started_at,
@@ -93,7 +110,24 @@ export function describePause(raw: RawAutonomyPaused): { title: string; hint: st
       };
 }
 
-/** On site without a verdict: the robot can't leave and other anomalies can't be picked yet. */
+/** On site at an anomaly without a verdict: the robot can't leave for another anomaly yet. */
 export function needsVerdict(investigation: Investigation | null): boolean {
-  return investigation !== null && investigation.phase === "on_site" && investigation.draftVerdict === null;
+  return (
+    investigation !== null &&
+    investigation.kind === "anomaly" &&
+    investigation.phase === "on_site" &&
+    investigation.draftVerdict === null
+  );
+}
+
+/** Where Explore would stop to look at a point (POST /api/investigation/explore/preview). */
+export interface ExplorePreview {
+  lookAt: InvestigationTarget;
+  target: InvestigationTarget;
+  /** Driving distance from the robot, as it stood when previewed. */
+  lengthM: number;
+}
+
+export function explorePreviewFromRaw(raw: components["schemas"]["ExplorePreview"]): ExplorePreview {
+  return { lookAt: targetFromRaw(raw.look_at), target: targetFromRaw(raw.target), lengthM: raw.length_m };
 }

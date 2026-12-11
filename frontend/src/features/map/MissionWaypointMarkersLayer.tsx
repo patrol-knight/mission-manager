@@ -4,16 +4,16 @@ import { useMarkerList, type UseMarkerListOptions } from "./mapMarkers";
 import { useMissionStore } from "../../stores/missionStore";
 import { useInvestigationStore } from "../../stores/investigationStore";
 import { buildWaypointMarkerElement, setWaypointTarget } from "../missions/waypointMarker";
-import { targetWaypointIndex } from "../missions/missionStatus";
+import { headingWaypointIndex } from "../missions/missionStatus";
 import type { Waypoint } from "../missions/missionTypes";
 import { setMarkerGlyph } from "./markerGlyph";
 
 const NO_WAYPOINTS: Waypoint[] = [];
 
 /** Monitor view: read-only numbered markers for the active mission, the one
- * the robot is heading to pulsing. Hidden while the robot investigates --
- * the mission is frozen then, and the yellow investigation route is the
- * only path that matters. */
+ * the robot is heading to pulsing (none while it dwells). Hidden while the
+ * robot investigates -- the mission is frozen then, and the yellow
+ * investigation route is the only path that matters. */
 export function MissionWaypointMarkersLayer() {
   const { map } = useContext(MapContext);
   const definition = useMissionStore((s) => s.definition);
@@ -23,7 +23,7 @@ export function MissionWaypointMarkersLayer() {
     () => (investigating ? NO_WAYPOINTS : (definition?.waypoints ?? NO_WAYPOINTS)),
     [definition, investigating],
   );
-  const target = targetWaypointIndex(execution, waypoints.length);
+  const target = headingWaypointIndex(execution, waypoints.length);
 
   const options = useMemo<UseMarkerListOptions<Waypoint>>(
     () => ({

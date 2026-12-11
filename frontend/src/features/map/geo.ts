@@ -42,7 +42,7 @@ export function fovSector(
   return ring;
 }
 
-type LngLatPair = [number, number];
+export type LngLatPair = [number, number];
 
 /**
  * What is left of `route` (a [lng, lat] polyline) for a vehicle at
@@ -73,4 +73,16 @@ export function remainingRoute(route: LngLatPair[], position: LngLatPair): LngLa
     if (distance < best.distance) best = { distance, segment: i, point: [cx / k, cy] };
   }
   return [best.point, ...route.slice(best.segment + 1)];
+}
+
+/** Length of a [lon, lat] line in meters (flat-earth: fine for a site). */
+export function lineLengthM(coords: LngLatPair[]): number {
+  let total = 0;
+  for (let i = 1; i < coords.length; i++) {
+    const k = Math.cos((coords[i][1] * Math.PI) / 180);
+    const dx = (coords[i][0] - coords[i - 1][0]) * k;
+    const dy = coords[i][1] - coords[i - 1][1];
+    total += Math.hypot(dx, dy) * 111_320;
+  }
+  return total;
 }

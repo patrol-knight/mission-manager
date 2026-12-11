@@ -98,3 +98,7 @@ class AlreadyOnSiteError(Exception):
 
 class NoRouteError(Exception):
     pass
+
+
+class NoVerdictError(Exception):
+    """A camera check or Explore has nothing to verify."""
